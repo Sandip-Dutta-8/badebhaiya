@@ -1,11 +1,11 @@
 'use server'
 
-const { db } = require("../lib/prisma");
-const { auth } = require("@clerk/nextjs/server");
-const { GoogleGenerativeAI } =  require("@google/generative-ai");
+import { db } from "@/lib/prisma";
+import { auth } from "@clerk/nextjs/server";
+import Groq from "groq-sdk";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+// ✅ Replace Gemini with Groq
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 export const generateAIInsights = async (industry) => {
     const prompt = `
@@ -28,12 +28,18 @@ export const generateAIInsights = async (industry) => {
             Include at least 5 skills and trends.
           `;
 
-    const result = await model.generateContent(prompt);
-    const response = result.response;
-    const text = response.text();
-    const cleanedText = text.replace(/```(?:json)?\n?/g, "").trim();
+    // ✅ Groq API call with forced JSON output
+    const result = await groq.chat.completions.create({
+        messages: [{ role: "user", content: prompt }],
+        model: "llama-3.3-70b-versatile",
+        temperature: 0.7,
+        max_tokens: 2048,
+        response_format: { type: "json_object" }, // ✅ Forces clean JSON, no regex cleanup needed
+    });
 
-    return JSON.parse(cleanedText);
+    const text = result.choices[0]?.message?.content?.trim();
+
+    return JSON.parse(text);
 };
 
 export async function getIndustryInshights() {

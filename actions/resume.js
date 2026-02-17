@@ -2,11 +2,11 @@
 
 import { db } from "@/lib/prisma";
 import { auth } from "@clerk/nextjs/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import Groq from "groq-sdk";
 import { revalidatePath } from "next/cache";
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+// ✅ Replace Gemini with Groq
+const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
 export async function saveResume(content) {
     const { userId } = await auth();
@@ -31,7 +31,7 @@ export async function saveResume(content) {
                 content,
             },
         });
-        
+
         revalidatePath('/resume');
         return resume;
     } catch (error) {
@@ -87,9 +87,18 @@ export async function improveWithAI({ current, type }) {
   `;
 
     try {
-        const result = await model.generateContent(prompt);
-        const response = result.response;
-        const improvedContent = response.text().trim();
+        // ✅ Groq API call
+        const result = await groq.chat.completions.create({
+            messages: [{ role: "user", content: prompt }],
+            model: "llama-3.3-70b-versatile",
+            temperature: 0.7,
+            max_tokens: 512,
+        });
+
+        const improvedContent = result.choices[0]?.message?.content?.trim();
+
+        if (!improvedContent) throw new Error("No content generated");
+
         return improvedContent;
     } catch (error) {
         console.error("Error improving content:", error);
