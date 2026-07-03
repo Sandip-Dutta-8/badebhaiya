@@ -32,12 +32,14 @@ export const contactSchema = z.object({
     mobile: z.string().optional(),
     linkedin: z.string().optional(),
     portfolio: z.string().optional(),
+    github: z.string().optional(),
 });
 
 export const entrySchema = z
     .object({
         title: z.string().min(1, "This field is required"),
         organization: z.string().min(1, "This field is required"),
+        link: z.string().optional(), // e.g. GitHub repo / live link for a project
         startDate: z.string().min(1, "Start date is required"),
         endDate: z.string().optional(),
         description: z.string().min(1, "Description is required"),
@@ -63,6 +65,8 @@ export const resumeSchema = z.object({
     experience: z.array(entrySchema),
     education: z.array(entrySchema),
     projects: z.array(entrySchema),
+    leadership: z.array(entrySchema).optional().default([]),
+    certifications: z.string().optional(),
 });
 
 export const coverLetterSchema = z.object({

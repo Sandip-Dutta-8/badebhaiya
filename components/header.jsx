@@ -50,6 +50,12 @@ const Header = async () => {
                                     </Link>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem asChild>
+                                    <Link href="/resume-score" className="flex items-center gap-2 cursor-pointer">
+                                        <FileText className="h-4 w-4"/>
+                                        Resume Score
+                                    </Link>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem asChild>
                                     <Link
                                         href="/ai-cover-letter"
                                         className="flex items-center gap-2 cursor-pointer"

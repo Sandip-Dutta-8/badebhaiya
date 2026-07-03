@@ -8,15 +8,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import useFetch from "@/hooks/use-fetch"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { AlertTriangle, Download, Edit, Loader2, Monitor, Save } from "lucide-react"
+import { AlertTriangle, BarChart3, Download, Edit, Loader2, Monitor, Save } from "lucide-react"
 import { useEffect, useState } from "react"
 import { Controller, useForm } from "react-hook-form"
 import { EntryForm } from "./entry-form"
 import MDEditor from "@uiw/react-md-editor"
-import { entriesToMarkdownEDU, entriesToMarkdownPRO, entriesToMarkdownWE } from "@/app/lib/helper"
+import { entriesToMarkdownEDU, entriesToMarkdownLEAD, entriesToMarkdownPRO, entriesToMarkdownWE, listToMarkdown } from "@/app/lib/helper"
 import { useUser } from "@clerk/nextjs"
-import html2pdf from "html2pdf.js/dist/html2pdf.min.js";
+import { downloadAtsResumePdf } from "@/lib/ats-pdf"
+import { getResumeScoreReport } from "@/actions/resume-score"
 import { toast } from "sonner"
+import Link from "next/link"
 
 const ResumeBuilder = ({ initialContent }) => {
 
@@ -24,6 +26,7 @@ const ResumeBuilder = ({ initialContent }) => {
     const [resumeMode, setResumeMode] = useState("preview");
     const [previewContent, setPreviewContent] = useState(initialContent);
     const [isGenerating, setIsGenerating] = useState(false);
+    const [scoreReport, setScoreReport] = useState(null);
     const { user } = useUser();
 
     const {
@@ -41,6 +44,8 @@ const ResumeBuilder = ({ initialContent }) => {
             experience: [],
             education: [],
             projects: [],
+            leadership: [],
+            certifications: "",
         },
     });
 
@@ -57,6 +62,15 @@ const ResumeBuilder = ({ initialContent }) => {
     useEffect(() => {
         if (initialContent) setActiveTab("preview");
     }, [initialContent]);
+
+    // Pull in the latest saved ATS score (if the user has run an analysis before)
+    useEffect(() => {
+        getResumeScoreReport()
+            .then(({ report }) => setScoreReport(report))
+            .catch(() => {
+                // silently ignore - score badge is optional, not core functionality
+            });
+    }, []);
 
     // Update preview content when form values change
     useEffect(() => {
@@ -79,26 +93,38 @@ const ResumeBuilder = ({ initialContent }) => {
     const getContactMarkdown = () => {
         const { contactInfo } = formValues;
         const parts = [];
-        if (contactInfo.email) parts.push(`📧 ${contactInfo.email}`);
-        if (contactInfo.mobile) parts.push(`📞 ${contactInfo.mobile}`);
-        if (contactInfo.linkedin) parts.push(`[🔗 LinkedIn](${contactInfo.linkedin})`);
-        if (contactInfo.portfolio) parts.push(`[🌐 Portfolio](${contactInfo.portfolio})`);
+        if (contactInfo.email) parts.push(contactInfo.email);
+        if (contactInfo.mobile) parts.push(contactInfo.mobile);
+        if (contactInfo.linkedin) parts.push(contactInfo.linkedin);
+        if (contactInfo.github) parts.push(contactInfo.github);
+        if (contactInfo.portfolio) parts.push(contactInfo.portfolio);
 
         return parts.length > 0
-            ? `## <div align="center">${user.fullName}</div>
-            \n\n<div align="center">\n\n${parts.join(" | ")}\n\n</div>`
+            ? `# ${user.fullName}\n\n${parts.join(" | ")}\n\n---`
             : "";
     };
 
+    // Everything after the header divider ("---") is the actual resume body.
+    // Kept separate so PDF generation can rebuild the header independently
+    // of whatever the user has manually edited in the markdown tab.
+    const extractBodyMarkdown = (content) => {
+        if (!content) return "";
+        const dividerIndex = content.indexOf("\n---");
+        if (dividerIndex === -1) return content;
+        return content.slice(dividerIndex + 4).trim();
+    };
+
     const getCombinedContent = () => {
-        const { summary, skills, experience, education, projects } = formValues;
+        const { summary, skills, experience, education, projects, leadership, certifications } = formValues;
         return [
             getContactMarkdown(),
             summary && `## Professional Summary\n${summary}`,
-            skills && `## Skills\n${skills}`,
             entriesToMarkdownEDU(education, "Education"),
-            entriesToMarkdownWE(experience, "Work Experience"),
+            skills && `## Skills\n${skills}`,
             entriesToMarkdownPRO(projects, "Projects"),
+            entriesToMarkdownWE(experience, "Experience"),
+            entriesToMarkdownLEAD(leadership, "Leadership & Community"),
+            listToMarkdown(certifications, "Awards and Certifications"),
         ]
             .filter(Boolean)
             .join("\n\n");
@@ -107,20 +133,32 @@ const ResumeBuilder = ({ initialContent }) => {
     const generatePDF = async () => {
         setIsGenerating(true);
         try {
-            const element = document.getElementById("resume-pdf");
-            const opt = {
-                margin: [5, 10],
-                filename: `${user.fullName}_resume.pdf`,
-                image: { type: "jpeg", quality: 0.98 },
-                html2canvas: { scale: 2, useCORS: true, enableLinks: true },
-                jsPDF: { unit: "mm", format: "a4", orientation: "portrait" },
-            };
+            const { contactInfo } = formValues;
+            const contactLine = [
+                contactInfo.email,
+                contactInfo.mobile,
+                contactInfo.linkedin,
+                contactInfo.github,
+                contactInfo.portfolio,
+            ]
+                .filter(Boolean)
+                .join("  |  ");
 
-            await html2pdf().set(opt).from(element).toPdf().get('pdf').then(pdf => {
-                pdf.internal.links = pdf.internal.links || [];
-            }).save();
+            const bodyMarkdown = extractBodyMarkdown(previewContent);
+
+            downloadAtsResumePdf(
+                {
+                    fullName: user?.fullName || "Resume",
+                    contactLine,
+                    bodyMarkdown,
+                },
+                `${user?.fullName || "resume"}_resume.pdf`
+            );
+
+            toast.success("ATS-friendly PDF downloaded — real selectable text, no images.");
         } catch (error) {
             console.error("PDF generation error:", error);
+            toast.error("Failed to generate PDF");
         } finally {
             setIsGenerating(false);
         }
@@ -141,11 +179,28 @@ const ResumeBuilder = ({ initialContent }) => {
 
     return (
         <div data-color-mode="light" className="space-y-4">
-            <div className="flex flex-col md:flex-row justify-between items-center gap-2">
-                <h1 className="font-bold gradient-title text-5xl md:text-6xl">
-                    Resume Builder
-                </h1>
-                <div className="space-x-2 flex items-center">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+                <div>
+                    <h1 className="font-bold gradient-title text-5xl md:text-6xl">
+                        Resume Builder
+                    </h1>
+                    <p className="text-sm text-muted-foreground mt-1">
+                        Optimized for ATS parsing — plain text PDF export, no images or tables.
+                    </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                    <Link href="/resume-score">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            className="flex items-center gap-2"
+                        >
+                            <BarChart3 className="h-4 w-4" />
+                            {scoreReport
+                                ? `ATS Score: ${scoreReport.atsScore}/100`
+                                : "Check ATS Score"}
+                        </Button>
+                    </Link>
                     <Button
                         variant="destructive"
                         onClick={handleSubmit(onSubmit)}
@@ -175,11 +230,20 @@ const ResumeBuilder = ({ initialContent }) => {
                         ) : (
                             <>
                                 <Download className="h-4 w-4" />
-                                Download PDF
+                                Download ATS PDF
                             </>
                         )}
                     </Button>
                 </div>
+            </div>
+
+            <div className="flex p-3 gap-2 items-start border rounded-lg bg-muted/50 text-muted-foreground">
+                <BarChart3 className="h-4 w-4 mt-0.5 shrink-0" />
+                <span className="text-xs">
+                    For the best ATS score: use standard section names, avoid tables/columns/images,
+                    spell out acronyms once, and mirror keywords from the job description in your
+                    Skills and Experience sections.
+                </span>
             </div>
 
             <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -249,6 +313,21 @@ const ResumeBuilder = ({ initialContent }) => {
                                         </p>
                                     )}
                                 </div>
+                                <div className="space-y-2">
+                                    <label className="text-sm font-medium">
+                                        GitHub
+                                    </label>
+                                    <Input
+                                        {...register("contactInfo.github")}
+                                        type="url"
+                                        placeholder="https://github.com/your-username"
+                                    />
+                                    {errors.contactInfo?.github && (
+                                        <p className="text-sm text-red-500">
+                                            {errors.contactInfo.github.message}
+                                        </p>
+                                    )}
+                                </div>
                             </div>
                         </div>
 
@@ -292,29 +371,6 @@ const ResumeBuilder = ({ initialContent }) => {
                             )}
                         </div>
 
-                        {/* Experience */}
-                        <div className="space-y-4">
-                            <h3 className="text-lg font-medium">Work Experience</h3>
-                            <Controller
-                                name="experience"
-                                control={control}
-                                render={({ field }) => (
-                                    <EntryForm
-                                        type="Experience"
-                                        placeholder="Organization"
-                                        name="Title/Position"
-                                        entries={field.value}
-                                        onChange={field.onChange}
-                                    />
-                                )}
-                            />
-                            {errors.experience && (
-                                <p className="text-sm text-red-500">
-                                    {errors.experience.message}
-                                </p>
-                            )}
-                        </div>
-
                         {/* Education */}
                         <div className="space-y-4">
                             <h3 className="text-lg font-medium">Education</h3>
@@ -347,7 +403,7 @@ const ResumeBuilder = ({ initialContent }) => {
                                 render={({ field }) => (
                                     <EntryForm
                                         type="Project"
-                                        placeholder="One liner description"
+                                        placeholder="Organization"
                                         name="Project name"
                                         entries={field.value}
                                         onChange={field.onChange}
@@ -357,6 +413,74 @@ const ResumeBuilder = ({ initialContent }) => {
                             {errors.projects && (
                                 <p className="text-sm text-red-500">
                                     {errors.projects.message}
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Experience */}
+                        <div className="space-y-4">
+                            <h3 className="text-lg font-medium">Experience</h3>
+                            <Controller
+                                name="experience"
+                                control={control}
+                                render={({ field }) => (
+                                    <EntryForm
+                                        type="Experience"
+                                        placeholder="Organization"
+                                        name="Title/Position"
+                                        entries={field.value}
+                                        onChange={field.onChange}
+                                    />
+                                )}
+                            />
+                            {errors.experience && (
+                                <p className="text-sm text-red-500">
+                                    {errors.experience.message}
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Leadership & Community */}
+                        <div className="space-y-4">
+                            <h3 className="text-lg font-medium">Leadership & Community</h3>
+                            <Controller
+                                name="leadership"
+                                control={control}
+                                render={({ field }) => (
+                                    <EntryForm
+                                        type="Leadership"
+                                        placeholder="Organization"
+                                        name="Role"
+                                        entries={field.value}
+                                        onChange={field.onChange}
+                                    />
+                                )}
+                            />
+                            {errors.leadership && (
+                                <p className="text-sm text-red-500">
+                                    {errors.leadership.message}
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Awards & Certifications */}
+                        <div className="space-y-4">
+                            <h3 className="text-lg font-medium">Awards & Certifications</h3>
+                            <Controller
+                                name="certifications"
+                                control={control}
+                                render={({ field }) => (
+                                    <Textarea
+                                        {...field}
+                                        className="h-24"
+                                        placeholder={"One per line, e.g.\nRunner-Up, College Internal Hackathon (May 2024)"}
+                                        error={errors.certifications}
+                                    />
+                                )}
+                            />
+                            {errors.certifications && (
+                                <p className="text-sm text-red-500">
+                                    {errors.certifications.message}
                                 </p>
                             )}
                         </div>
@@ -402,17 +526,6 @@ const ResumeBuilder = ({ initialContent }) => {
                             height={800}
                             preview={resumeMode}
                         />
-                    </div>
-                    <div className="hidden">
-                        <div id="resume-pdf">
-                            <MDEditor.Markdown
-                                source={previewContent}
-                                style={{
-                                    background: "white",
-                                    color: "black",
-                                }}
-                            />
-                        </div>
                     </div>
                 </TabsContent>
             </Tabs>

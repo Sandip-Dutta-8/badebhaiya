@@ -41,6 +41,7 @@ export function EntryForm({ type, entries, onChange, placeholder, name }) {
         defaultValues: {
             title: "",
             organization: "",
+            link: "",
             startDate: "",
             endDate: "",
             description: "",
@@ -124,6 +125,9 @@ export function EntryForm({ type, entries, onChange, placeholder, name }) {
                                     ? `${item.startDate} - Present`
                                     : `${item.startDate} - ${item.endDate}`}
                             </p>
+                            {item.link && (
+                                <p className="text-sm text-blue-500 break-all">{item.link}</p>
+                            )}
                             <p className="mt-2 text-sm whitespace-pre-wrap">
                                 {item.description}
                             </p>
@@ -161,6 +165,17 @@ export function EntryForm({ type, entries, onChange, placeholder, name }) {
                                     </p>
                                 )}
                             </div>
+                        </div>
+
+                        <div className="space-y-2">
+                            <Input
+                                placeholder="Link (optional — e.g. GitHub repo, live URL)"
+                                {...register("link")}
+                                error={errors.link}
+                            />
+                            {errors.link && (
+                                <p className="text-sm text-red-500">{errors.link.message}</p>
+                            )}
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

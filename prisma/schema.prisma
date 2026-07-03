@@ -57,6 +57,22 @@ model Resume {
   feedback  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  scoreReport ResumeScoreReport?
+}
+
+model ResumeScoreReport {
+  id               String   @id @default(cuid())
+  resumeId         String   @unique
+  resume           Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  atsScore         Int // 0-100
+  weakSections     Json[] // [{ section: string, issue: string, excerpt: string }]
+  missingKeywords  String[] // ATS keywords missing from resume
+  formattingIssues String[] // formatting problems found
+  suggestions      String[] // actionable fix suggestions
+  summary          String? // short overall AI summary
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 }
 
 model CoverLetter {
