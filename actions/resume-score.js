@@ -7,28 +7,17 @@ import { revalidatePath } from "next/cache";
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
+
 /**
- * Runs an AI-based ATS analysis on the user's saved resume content
- * and stores/updates a ResumeScoreReport for it.
+ * Builds the ATS-review prompt shared by both the saved-resume flow
+ * and the ad-hoc uploaded-file flow.
  */
-export async function analyzeResume() {
-    const { userId } = await auth();
-    if (!userId) throw new Error("Unauthorized");
+function buildAtsPrompt(resumeContent, industry) {
+    return `
+    You are an expert ATS (Applicant Tracking System) resume reviewer for the ${industry || "general"} industry.
 
-    const user = await db.user.findUnique({
-        where: { clerkUserId: userId },
-        include: { resume: true },
-    });
-
-    if (!user) throw new Error("User not found");
-    if (!user.resume?.content) {
-        throw new Error("No resume found. Please build your resume first.");
-    }
-
-    const prompt = `
-    You are an expert ATS (Applicant Tracking System) resume reviewer for the ${user.industry || "general"} industry.
-
-    Analyze the following resume (in markdown) and return ONLY a JSON object, no additional text:
+    Analyze the following resume and return ONLY a JSON object, no additional text:
 
     {
       "atsScore": <integer 0-100>,
@@ -48,22 +37,81 @@ export async function analyzeResume() {
 
     Resume content:
     """
-    ${user.resume.content}
+    ${resumeContent}
     """
   `;
+}
+
+/** Calls Groq with the ATS-review prompt and returns the parsed report object. */
+async function runAtsAnalysis(resumeContent, industry) {
+    const prompt = buildAtsPrompt(resumeContent, industry);
+
+    const result = await groq.chat.completions.create({
+        messages: [{ role: "user", content: prompt }],
+        model: "llama-3.3-70b-versatile",
+        temperature: 0.4,
+        max_tokens: 1500,
+        response_format: { type: "json_object" },
+    });
+
+    const text = result.choices[0]?.message?.content?.trim();
+    return JSON.parse(text);
+}
+
+/** Extracts plain text from an uploaded resume file (.pdf, .docx, .doc, .txt, .md). */
+async function extractTextFromFile(file) {
+    const name = (file.name || "").toLowerCase();
+    const arrayBuffer = await file.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    if (name.endsWith(".pdf")) {
+        // pdf-parse (via pdfjs-dist) needs its worker explicitly configured in
+        // Next.js/serverless environments, or it fails trying to resolve
+        // pdf.worker.mjs from the bundled server chunks at runtime.
+        const { getData } = await import("pdf-parse/worker");
+        const { PDFParse } = await import("pdf-parse");
+        PDFParse.setWorker(getData());
+
+        const parser = new PDFParse({ data: buffer });
+        try {
+            const result = await parser.getText();
+            return result.text;
+        } finally {
+            await parser.destroy();
+        }
+    }
+
+    if (name.endsWith(".docx") || name.endsWith(".doc")) {
+        const mammoth = await import("mammoth");
+        const { value } = await mammoth.extractRawText({ buffer });
+        return value;
+    }
+
+    // Fallback: treat as plain text (.txt, .md, etc.)
+    return buffer.toString("utf-8");
+}
+
+/**
+ * Runs an AI-based ATS analysis on the user's saved resume content
+ * and stores/updates a ResumeScoreReport for it.
+ */
+export async function analyzeResume() {
+    const { userId } = await auth();
+    if (!userId) throw new Error("Unauthorized");
+
+    const user = await db.user.findUnique({
+        where: { clerkUserId: userId },
+        include: { resume: true },
+    });
+
+    if (!user) throw new Error("User not found");
+    if (!user.resume?.content) {
+        throw new Error("No resume found. Please build your resume first.");
+    }
 
     let report;
     try {
-        const result = await groq.chat.completions.create({
-            messages: [{ role: "user", content: prompt }],
-            model: "llama-3.3-70b-versatile",
-            temperature: 0.4,
-            max_tokens: 1500,
-            response_format: { type: "json_object" },
-        });
-
-        const text = result.choices[0]?.message?.content?.trim();
-        report = JSON.parse(text);
+        report = await runAtsAnalysis(user.resume.content, user.industry);
     } catch (error) {
         console.error("Error analyzing resume:", error);
         throw new Error("Failed to analyze resume");
@@ -124,4 +172,52 @@ export async function getResumeScoreReport() {
         hasResume: !!user.resume,
         report: user.resume?.scoreReport || null,
     };
+}
+
+/**
+ * Runs an AI-based ATS analysis on a resume file the user uploads on the fly
+ * (PDF, DOCX/DOC, or plain text/markdown). This is independent of the
+ * saved resume-builder content and is not persisted — it's a one-off check.
+ */
+export async function analyzeUploadedResume(formData) {
+    const { userId } = await auth();
+    if (!userId) throw new Error("Unauthorized");
+
+    const user = await db.user.findUnique({ where: { clerkUserId: userId } });
+    if (!user) throw new Error("User not found");
+
+    const file = formData?.get?.("resumeFile");
+    if (!file || typeof file === "string") {
+        throw new Error("Please choose a resume file to upload.");
+    }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+        throw new Error("File is too large. Please upload a file under 5MB.");
+    }
+
+    const allowedExtensions = [".pdf", ".docx", ".doc", ".txt", ".md"];
+    const fileName = (file.name || "").toLowerCase();
+    if (!allowedExtensions.some((ext) => fileName.endsWith(ext))) {
+        throw new Error("Unsupported file type. Please upload a PDF, DOCX, or TXT resume.");
+    }
+
+    let resumeText;
+    try {
+        resumeText = await extractTextFromFile(file);
+    } catch (error) {
+        console.error("Error extracting resume text:", error);
+        throw new Error("Couldn't read that file. Please try a different PDF or DOCX.");
+    }
+
+    if (!resumeText || !resumeText.trim()) {
+        throw new Error("We couldn't find any readable text in that file.");
+    }
+
+    try {
+        const report = await runAtsAnalysis(resumeText, user.industry);
+        return { ...report, fileName: file.name };
+    } catch (error) {
+        console.error("Error analyzing uploaded resume:", error);
+        throw new Error("Failed to analyze the uploaded resume");
+    }
 }
